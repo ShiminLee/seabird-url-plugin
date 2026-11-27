@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/url"
 	"time"
 
 	seabird "github.com/seabird-chat/seabird-go"
@@ -16,24 +15,21 @@ type Client struct {
 
 	callbacks        map[string][]URLCallback
 	messageCallbacks []MessageCallback
-	ignoredBackends  map[string]bool
 }
 
-func NewClient(seabirdCoreUrl, seabirdCoreToken string, rawIgnoredBackends []string) (*Client, error) {
+// linkPreviewTag marks replies as link previews, which backends whose chat
+// service shows its own may drop.
+const linkPreviewTag = "seabird/link-preview"
+
+func NewClient(seabirdCoreUrl, seabirdCoreToken string) (*Client, error) {
 	client, err := seabird.NewClient(seabirdCoreUrl, seabirdCoreToken)
 	if err != nil {
 		return nil, err
 	}
 
-	ignoredBackends := make(map[string]bool)
-	for _, backend := range rawIgnoredBackends {
-		ignoredBackends[backend] = true
-	}
-
 	return &Client{
-		Client:          client,
-		callbacks:       make(map[string][]URLCallback),
-		ignoredBackends: ignoredBackends,
+		Client:    client,
+		callbacks: make(map[string][]URLCallback),
 	}, nil
 }
 
@@ -57,8 +53,7 @@ func (c *Client) Reply(source *pb.ChannelSource, msg string) error {
 		ChannelId: source.GetChannelId(),
 		Text:      msg,
 		Tags: map[string]string{
-			"proxy/skip":         "1",
-			"proxy/internal-tag": "1",
+			linkPreviewTag: "1",
 		},
 	})
 
@@ -90,17 +85,9 @@ func (c *Client) Run() error {
 	}
 	defer events.Close()
 
+	// Only chat is previewed. Messages from plugins, this one included, are
+	// left alone.
 	for event := range events.C {
-		// Skip any events we sent
-		if event.Tags["proxy/internal-tag"] == "1" {
-			continue
-		}
-
-		// Skip any events others asked to be skipped
-		if event.Tags["url/skip"] == "1" {
-			continue
-		}
-
 		switch v := event.GetInner().(type) {
 		case *pb.Event_Command:
 			if v.Command.Command == "isitdown" {
@@ -108,37 +95,7 @@ func (c *Client) Run() error {
 			}
 		case *pb.Event_Message:
 			fmt.Printf("%+v\n", v)
-			id, err := url.Parse(v.Message.Source.ChannelId)
-			if err != nil {
-				fmt.Printf("failed to parse channel id %q: %s\n", v.Message.Source.ChannelId, err)
-				continue
-			}
-
-			if c.ignoredBackends[id.Scheme] {
-				fmt.Printf("message refers to ignored backend %s\n", id.Scheme)
-				continue
-			}
-
 			c.messageCallback(v.Message.Source, v.Message.Text, v.Message.RootBlock)
-		case *pb.Event_SendMessage:
-			fmt.Printf("%+v\n", v)
-			id, err := url.Parse(v.SendMessage.ChannelId)
-			if err != nil {
-				fmt.Printf("failed to parse channel id %q: %s\n", v.SendMessage.ChannelId, err)
-				continue
-			}
-
-			if c.ignoredBackends[id.Scheme] {
-				fmt.Printf("message refers to ignored backend %s\n", id.Scheme)
-				continue
-			}
-
-			// We construct a bogus ChannelSource here to make the interface
-			// simpler. Thankfully, we only use .Reply/.Replyf so we only need
-			// the channelId here.
-			c.messageCallback(&pb.ChannelSource{
-				ChannelId: v.SendMessage.ChannelId,
-			}, v.SendMessage.Text, v.SendMessage.RootBlock)
 		}
 	}
 
