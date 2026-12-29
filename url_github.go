@@ -48,7 +48,9 @@ var (
 	githubRepoRegex  = regexp.MustCompile(`^/([^/]+)/([^/]+)$`)
 	githubIssueRegex = regexp.MustCompile(`^/([^/]+)/([^/]+)/issues/([^/]+)$`)
 	githubPullRegex  = regexp.MustCompile(`^/([^/]+)/([^/]+)/pull/([^/]+)$`)
-	githubGistRegex  = regexp.MustCompile(`^/([^/]+)/([^/]+)$`)
+	// Gist URLs can omit the owner. Accept legacy numeric IDs too, but
+	// leave profile and navigation pages to the default link provider.
+	githubGistRegex = regexp.MustCompile(`^/(?:[^/#]+/)?([0-9]+|[[:xdigit:]]{20,32})(?:#.*)?$`)
 
 	githubPrefix = "[Github]"
 )
@@ -82,8 +84,8 @@ func (p *GithubProvider) githubCallback(c *Client, source *pb.ChannelSource, u *
 }
 
 func (p *GithubProvider) gistCallback(c *Client, source *pb.ChannelSource, u *url.URL) bool {
-	if githubGistRegex.MatchString(u.Path) {
-		return p.getGist(c, source, u.Path)
+	if matches := githubGistRegex.FindStringSubmatch(u.Path); matches != nil {
+		return p.getGist(c, source, matches[1])
 	}
 
 	return false
@@ -270,19 +272,12 @@ func (p *GithubProvider) getPull(c *Client, source *pb.ChannelSource, url string
 // Created 3 Jan 2015 by belak - Description description, 1 file, 3 comments
 var gistTemplate = internal.TemplateMustCompile("gist", `
 Created {{ .gist.CreatedAt | dateFormat "2 Jan 2006" }}
-{{- with .gist.Owner.Login }} by {{ . }}{{ end }}
+{{- with .gist.Owner.GetLogin }} by {{ . }}{{ end }}
 {{- with .gist.Description }} - {{ . }}{{ end }}
 {{- with .gist.Comments }}, {{ pluralize . "comment" }}{{ end }}
 `)
 
-func (p *GithubProvider) getGist(c *Client, source *pb.ChannelSource, url string) bool {
-	matches := githubGistRegex.FindStringSubmatch(url)
-	if len(matches) != 3 {
-		return false
-	}
-
-	id := matches[2]
-
+func (p *GithubProvider) getGist(c *Client, source *pb.ChannelSource, id string) bool {
 	gist, _, err := p.api.Gists.Get(context.TODO(), id)
 	if err != nil {
 		log.Printf("Failed to get gist: %s", err)
